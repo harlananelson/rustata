@@ -32,6 +32,7 @@ mod iweight_counts_parity;
 mod matrix_estimates_callee_parity;
 mod me_margins_parity;
 mod mi_estimate_table_parity;
+mod old_version_statistics_parity;
 mod omitted_term_parity;
 mod postest_resampling_parity;
 mod prefix_replications_parity;

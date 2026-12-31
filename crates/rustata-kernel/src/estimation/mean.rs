@@ -1126,7 +1126,7 @@ fn exec_proportion_inner(session: &mut StataSession, rest: &str) -> Result<(), S
     let mut over_vars: Vec<String> = Vec::new();
     let mut over_nolabel = false;
     let mut percent = false;
-    let mut citype = "logit".to_string();
+    let mut citype = default_citype(session).to_string();
     let mut saw_citype = false;
     let mut saw_nolabel = false;
     let mut saw_nolegend = false;
@@ -1207,7 +1207,7 @@ fn exec_proportion_inner(session: &mut StataSession, rest: &str) -> Result<(), S
                 };
                 let raw = raw_opt.trim();
                 if raw.is_empty() {
-                    citype = "logit".to_string();
+                    citype = default_citype(session).to_string();
                     saw_citype = false;
                 } else if matches!(raw, "logit" | "wald" | "normal") {
                     citype = raw.to_string();
@@ -1280,7 +1280,7 @@ fn exec_proportion_inner(session: &mut StataSession, rest: &str) -> Result<(), S
             let replay_citype = if saw_citype {
                 citype
             } else {
-                "logit".to_string()
+                default_citype(session).to_string()
             };
             publish_proportion_r_table(
                 session,
@@ -2128,6 +2128,16 @@ fn exec_proportion_inner(session: &mut StataSession, rest: &str) -> Result<(), S
     Ok(())
 }
 
+/// How the limits of `proportion` are formed without `citype()`. Black-box Stata 19.5: the version
+/// under which the table is shown decides, also when it is shown again.
+pub(crate) fn default_citype(session: &StataSession) -> &'static str {
+    if session.version_num() < 13.0 {
+        "normal"
+    } else {
+        "logit"
+    }
+}
+
 /// Publish proportion-specific `r(table)` (clearing any stale `r()` from prior commands)
 /// with logit-transformed CIs by default (`citype(logit)`), Wald CIs for `citype(wald)`,
 /// and percentage scaling when `percent` is specified.
@@ -2172,7 +2182,11 @@ pub(crate) fn publish_proportion_r_table(
         } else {
             f64::NAN
         };
-        let (ll, ul) = if sej.is_finite() && sej > 0.0 && crit.is_finite() {
+        // Black-box Stata 19.5: where every row is the level, the old limits are the proportion.
+        let is_certain = bj == 1.0 && df_r > 0.0 && citype != "logit";
+        let (ll, ul) = if is_certain && session.version_num() < 13.0 {
+            (bj, bj)
+        } else if sej.is_finite() && sej > 0.0 && crit.is_finite() {
             if citype == "logit" && bj > 0.0 && bj < 1.0 {
                 let eta = (bj / (1.0 - bj)).ln();
                 let se_eta = sej / (bj * (1.0 - bj));

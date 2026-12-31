@@ -41,7 +41,7 @@ use crate::dataset::{
     StataStorageType, StataValue, StataVariable,
 };
 use crate::estimation::fixreg_bridge::scale_invariant_rank_row_major;
-use crate::estimation::mean::publish_proportion_r_table;
+use crate::estimation::mean::{default_citype, publish_proportion_r_table};
 use crate::estimation::ml_common::{abbrev, chi2_tail, f_tail};
 use crate::estimation::postest::rewrite_row_expression;
 use crate::estimation::result::{
@@ -3950,7 +3950,8 @@ impl Replicated {
             let options = command_options(cmd, &self.command);
             let citype = options.iter().rfind(|o| o.name == "citype");
             let citype = citype.and_then(|o| o.arg.as_deref()).map(str::trim);
-            let citype = citype.filter(|c| !c.is_empty()).unwrap_or("logit");
+            let citype = citype.filter(|c| !c.is_empty());
+            let citype = citype.unwrap_or_else(|| default_citype(session));
             let df = self.df_r.unwrap_or(f64::NAN);
             let (stripes, b, mut v) = (&result.stripes, &result.b, result.v.clone());
             // A proportion of zero has no standard error.

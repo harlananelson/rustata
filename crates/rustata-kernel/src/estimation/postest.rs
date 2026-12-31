@@ -14688,7 +14688,12 @@ pub fn exec_predictnl(session: &mut StataSession, rest: &str) -> Result<(), Sess
 
     if need_delta {
         let v_vals: Vec<f64> = v_mat.values.iter().map(cell_value).collect();
-        let z_crit = invnormal_tail((1.0 - level / 100.0) / 2.0);
+        let old_df = super::nlcom::old_model_df(session).and_then(super::nlcom::usable_df);
+        let tail = (1.0 - level / 100.0) / 2.0;
+        let z_crit = match old_df {
+            Some(df) => crate::runtime::expr_ext::eval_inv_t_tail_pub(df, tail).unwrap_or(f64::NAN),
+            None => invnormal_tail(tail),
+        };
         let mut var_out = vec![f64::NAN; active_rows.len()];
         let mut se_out = vec![f64::NAN; active_rows.len()];
         let mut wald_out = vec![f64::NAN; active_rows.len()];
@@ -14725,7 +14730,11 @@ pub fn exec_predictnl(session: &mut StataSession, rest: &str) -> Result<(), Sess
             if vr > 0.0 {
                 let w = (yv * yv) / vr;
                 wald_out[idx] = w;
-                p_out[idx] = chi2tail(1.0, w);
+                p_out[idx] = match old_df {
+                    Some(df) if df > 0.0 => super::result::two_sided_tail(w.sqrt(), Some(df)),
+                    Some(_) => f64::NAN,
+                    None => chi2tail(1.0, w),
+                };
             }
             lo_out[idx] = yv - z_crit * sr;
             hi_out[idx] = yv + z_crit * sr;
@@ -14755,15 +14764,19 @@ pub fn exec_predictnl(session: &mut StataSession, rest: &str) -> Result<(), Sess
             }
         }
         if session.output_enabled() {
+            let (p_from, limits_from) = match old_df {
+                Some(df) => (format!("F(1,{df})"), format!("t({df})")),
+                None => ("chi-squared(1)".to_string(), "Z".to_string()),
+            };
             if p_var.is_some() {
-                session.write_output_line(
-                    "note: p-values are with respect to the chi-squared(1) distribution.",
-                );
+                session.write_output_line(&format!(
+                    "note: p-values are with respect to the {p_from} distribution."
+                ));
             }
             if ci_vars.is_some() {
-                session.write_output_line(
-                    "note: confidence intervals calculated using Z critical values.",
-                );
+                session.write_output_line(&format!(
+                    "note: confidence intervals calculated using {limits_from} critical values."
+                ));
             }
         }
     }

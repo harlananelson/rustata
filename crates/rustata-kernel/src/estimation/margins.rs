@@ -9849,7 +9849,7 @@ fn exec_margins_inner(session: &mut StataSession, rest: &str) -> Result<(), Sess
     // Black-box Stata 19.5: `margins` uses t-distribution df when `df(#)` is specified, or for
     // `regress`, `areg`, `tobit` (`xb`), any `e(df_r)` with explicit `predict(xb)`, and any
     // `svy:` model (`e(prefix) == "svy"`); `df(.)` explicitly forces normal (z) inference with
-    // missing `r(df_r)`.
+    // missing `r(df_r)`. Below version 13 only `df(#)` and `svy:` models lead to a t distribution.
     let is_svy = e.get_macro("prefix").is_some_and(|p| p == "svy");
     let tobit_uses_t = e_cmd == "tobit" && target_preds.iter().all(|(r, _)| *r == Response::Linear);
     let explicit_xb_uses_t = normalized_preds
@@ -9862,7 +9862,8 @@ fn exec_margins_inner(session: &mut StataSession, rest: &str) -> Result<(), Sess
         DfOption::Finite(d) if !is_svy || opts.nose => (true, Some(d)),
         _ => {
             let uses_t = (is_svy && !opts.nose)
-                || opts.function.is_none()
+                || session.version_num() >= 13.0
+                    && opts.function.is_none()
                     && (matches!(e_cmd.as_str(), "regress" | "anova" | "areg") && !has_own_program
                         || tobit_uses_t
                         || explicit_xb_uses_t);
@@ -17266,7 +17267,9 @@ fn exec_ordered_margins(
     let df_r = match opts.df {
         DfOption::Finite(d) if !is_svy || opts.nose => Some(d),
         DfOption::ForceNormal if !is_svy || opts.nose => None,
-        _ => model_df_r.filter(|_| !(is_svy && opts.nose) || is_xb && opts.function.is_none()),
+        _ => model_df_r
+            .filter(|_| is_svy && !opts.nose || session.version_num() >= 13.0)
+            .filter(|_| !(is_svy && opts.nose) || is_xb && opts.function.is_none()),
     };
     let use_t = df_r.is_some();
     let marks_omitted = !(is_contrast_active || pwcompare || opts.nose);
@@ -18371,7 +18374,9 @@ fn exec_mlogit_margins(
     let df_r = match opts.df {
         DfOption::Finite(d) if !is_svy || opts.nose => Some(d),
         DfOption::ForceNormal if !is_svy || opts.nose => None,
-        _ => model_df_r.filter(|_| !(is_svy && opts.nose) || is_xb && opts.function.is_none()),
+        _ => model_df_r
+            .filter(|_| is_svy && !opts.nose || session.version_num() >= 13.0)
+            .filter(|_| !(is_svy && opts.nose) || is_xb && opts.function.is_none()),
     };
     let use_t = df_r.is_some();
     let marks_omitted = !(is_contrast_active || pwcompare || opts.nose);

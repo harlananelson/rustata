@@ -957,7 +957,7 @@ fn replay_fallback_display(
     if matches!(replay_cmd, "logistic" | "stcox") {
         display.eform = true;
     }
-    let mut prop_citype = "logit".to_string();
+    let mut prop_citype = crate::estimation::mean::default_citype(session).to_string();
     let mut prop_percent = false;
     let mut saw_coeflegend = false;
     let mut saw_noci = false;
