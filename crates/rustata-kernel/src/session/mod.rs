@@ -979,11 +979,15 @@ pub struct StataSession {
     smcl: smcl::SmclState,
     output_enabled: bool,
     version: String,
+    /// The number of `version`.
+    version_num: f64,
     /// Caller/user Stata version (`c(userversion)`), updated only at top-level (outside programs
     /// and loops) or with `, user`.
     user_version: String,
     /// `_caller()`: `c(version)` where the running program or do-file was called.
     caller_version: f64,
+    /// Whether a command runs that reads dates by its own version, not by `version`.
+    own_dates: bool,
     default_numeric_type: StataStorageType,
     /// `set varabbrev on|off` (`c(varabbrev)`): whether varlists accept unique abbreviations.
     varabbrev: bool,
@@ -1267,8 +1271,10 @@ impl StataSession {
             smcl: smcl::SmclState::new(80),
             output_enabled: true,
             version: "19.5".to_string(),
+            version_num: 19.5,
             user_version: "19.5".to_string(),
             caller_version: 19.5,
+            own_dates: false,
             default_numeric_type: StataStorageType::Float,
             varabbrev: true,
             matsize: 400,
@@ -2921,6 +2927,11 @@ impl StataSession {
     /// trailing options like `, missing` or `, user`.
     #[must_use]
     pub fn version_num(&self) -> f64 {
+        self.version_num
+    }
+
+    pub fn set_version(&mut self, version: impl Into<String>) {
+        self.version = version.into();
         let head = self
             .version
             .split(',')
@@ -2929,11 +2940,7 @@ impl StataSession {
             .split_whitespace()
             .next()
             .unwrap_or("");
-        head.parse::<f64>().unwrap_or(19.5)
-    }
-
-    pub fn set_version(&mut self, version: impl Into<String>) {
-        self.version = version.into();
+        self.version_num = head.parse::<f64>().unwrap_or(19.5);
     }
 
     #[must_use]
@@ -2959,6 +2966,25 @@ impl StataSession {
         self.user_version = version.into();
         let version = self.user_version_num();
         self.rng.get_mut().set_user_version(version);
+    }
+
+    /// Whether `date()` and `daily()` follow the rule of old do-files, see
+    /// [`rustata_mata::MataReal::parse_old_date`].
+    pub(crate) fn has_old_dates(&self) -> bool {
+        !self.own_dates && self.version_num() < 10.0
+    }
+
+    /// `run` something that reads dates by its own, new version.
+    pub(crate) fn with_own_dates<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = self.replace_own_dates(true);
+        let result = run(self);
+        self.replace_own_dates(outer);
+        result
+    }
+
+    /// Set whether dates are read as under a new version, and return what held before.
+    pub(crate) fn replace_own_dates(&mut self, own: bool) -> bool {
+        std::mem::replace(&mut self.own_dates, own)
     }
 
     /// The value of `_caller()`.

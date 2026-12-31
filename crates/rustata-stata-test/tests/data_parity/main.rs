@@ -30,6 +30,7 @@ mod lost_declaration;
 mod macro_names_and_empty_data;
 mod markers;
 mod number_functions;
+mod old_version_dates;
 mod order_of_ties;
 mod over_groups;
 mod printed_tables;

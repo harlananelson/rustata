@@ -16,7 +16,7 @@ use super::expr::{
     col_str_bytes, eval_expr,
 };
 use super::expr_ext::{
-    DisplayFormat, format_parsed, parse_date_with_mask, parse_display_format, parse_stata_real,
+    DisplayFormat, ReadDate, date_reader, format_parsed, parse_display_format, parse_stata_real,
 };
 use crate::byte_text::{bytes_to_text, text_to_bytes};
 use crate::commands::RowSelection;
@@ -995,9 +995,6 @@ pub(crate) fn subinstr_bytes(s: &[u8], from: &[u8], to: &[u8], limit: StataNum) 
 // Numbers from strings
 // ===========================================================================
 
-/// Reads a text with a mask and a top year: days or milliseconds since 1960.
-type ReadDate = fn(&[u8], &[u8], Option<f64>) -> Option<i64>;
-
 /// Pre-bound, infallible number that is computed from strings.
 #[derive(Debug, Clone)]
 pub(crate) enum BoundStrNum {
@@ -1070,7 +1067,7 @@ impl BoundStrNum {
                 Some(Self::Date {
                     parse: match lower {
                         "clock" => parse_clock,
-                        _ => parse_date_with_mask,
+                        _ => date_reader(session),
                     },
                     text: text(s)?,
                     mask: text(mask)?,

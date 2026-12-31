@@ -48,12 +48,80 @@ pub(super) fn old_function_name(session: &StataSession, name: &str) -> Option<&'
     (session.version_num() < 10.0).then_some(present)
 }
 
+/// Whether the command `body` reads the dates in its `if` and its expressions by its own version.
+/// All others follow the caller. Black-box Stata 19.5 under `version 9`, with every native command
+/// that takes one of them and with the community commands. Stata has no `ivreghdfe` there, and
+/// `ereplace` mixes both rules: they keep to the present one. `predict`, `frame` and two
+/// subcommands of `mi` know it themselves, see [`StataSession::with_own_dates`].
+pub(super) fn reads_own_dates(session: &StataSession, body: &str) -> bool {
+    let (word, rest) = super::split_command_word(body);
+    let own = match word {
+        "export" | "levelsof" | "margins" | "misstable" | "putdocx" | "putexcel" | "putmata" => {
+            true
+        }
+        "areg" | "bsqreg" | "fracreg" | "gmm" | "ivregress" | "lpoly" | "qreg" | "sem" => true,
+        "melogit" | "menbreg" | "meologit" | "meoprobit" | "mepoisson" | "metobit" => true,
+        "tnbreg" | "xtmelogit" | "xtologit" | "teffects" | "meta" => true,
+        "esize" | "pwmean" | "sktest" | "xtunitroot" => true,
+        "binscatter" | "cem" | "ereplace" | "ivreghdfe" | "unique" => true,
+        "rdbwselect" | "rdplot" | "rdrobust" => true,
+        "egen" | "gegen" => {
+            let function = rest.split_once('=').map_or("", |(_, call)| call);
+            let function = function.split('(').next().unwrap_or_default().trim();
+            !follows_caller(function) && (word, function) != ("egen", "mode")
+        }
+        _ => crate::commands::gtools::is_gtools_command(word),
+    };
+    own && session.program(word).is_none()
+}
+
+/// Whether the function of `egen` reads the dates in `if` by the version of the caller.
+fn follows_caller(function: &str) -> bool {
+    matches!(
+        function,
+        "anyvalue"
+            | "concat"
+            | "cut"
+            | "seq"
+            | "rowfirst"
+            | "rowlast"
+            | "rowmax"
+            | "rowmean"
+            | "rowmin"
+            | "rowmiss"
+            | "rownonmiss"
+            | "rowsd"
+            | "rowtotal"
+            | "rfirst"
+            | "rlast"
+            | "rmax"
+            | "rmean"
+            | "rmin"
+            | "rmiss"
+            | "robs"
+            | "rsd"
+            | "rsum"
+    )
+}
+
+/// Reads a text with a mask and a top year: days or milliseconds since 1960.
+pub(super) type ReadDate = fn(&[u8], &[u8], Option<f64>) -> Option<i64>;
+
+/// What reads the texts of `date()` and `daily()` under the present version.
+pub(super) fn date_reader(session: &StataSession) -> ReadDate {
+    if session.has_old_dates() {
+        rustata_mata::MataReal::parse_old_date
+    } else {
+        parse_date_with_mask
+    }
+}
+
 /// Whether `name()` of `count` arguments can mean something else in the next pass of a loop, though
-/// the variables are the same: under another `version`, see [`old_function_name`] and
-/// [`distribution`], or after another `tsset`, see [`compile_time_range`].
+/// the variables are the same: under another `version`, see [`old_function_name`], [`date_reader`]
+/// and [`distribution`], or after another `tsset`, see [`compile_time_range`].
 pub(super) fn depends_on_version(name: &str, count: usize) -> bool {
     match name.to_ascii_lowercase().as_str() {
-        "norm" | "normd" | "normden" | "tin" | "twithin" => true,
+        "norm" | "normd" | "normden" | "date" | "daily" | "tin" | "twithin" => true,
         "normalden" | "lnnormalden" => count == 2,
         _ => false,
     }
@@ -109,7 +177,7 @@ pub fn eval_ext_function(
         "usubstr" => fn_usubstr(vals),
         "ustrlen" => fn_ustrlen(vals),
         "fmtwidth" => fn_fmtwidth(vals),
-        "date" | "daily" => fn_date(&lower, vals),
+        "date" | "daily" => fn_date(session, &lower, vals),
         "monthly" => fn_monthly(vals),
         "quarterly" => fn_quarterly(vals),
         "float" => fn_float(vals),
@@ -1474,7 +1542,11 @@ fn fn_quarterly(vals: &[StataValue]) -> Result<StataValue, SessionError> {
     Ok(res.map_or_else(sysmiss, |v| num_value(v as f64)))
 }
 
-fn fn_date(name: &str, vals: &[StataValue]) -> Result<StataValue, SessionError> {
+fn fn_date(
+    session: &StataSession,
+    name: &str,
+    vals: &[StataValue],
+) -> Result<StataValue, SessionError> {
     check_arity(name, vals, 2, 3)?;
     let s = str_arg(&vals[0])?;
     let mask = str_arg(&vals[1])?;
@@ -1486,7 +1558,7 @@ fn fn_date(name: &str, vals: &[StataValue]) -> Result<StataValue, SessionError> 
     } else {
         None
     };
-    let days = parse_date_with_mask(s, mask, topyear);
+    let days = date_reader(session)(s, mask, topyear);
     Ok(days.map_or_else(sysmiss, |days| num_value(days as f64)))
 }
 

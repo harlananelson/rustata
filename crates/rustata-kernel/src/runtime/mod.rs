@@ -1711,6 +1711,10 @@ fn dispatch_command(
     line_number: usize,
     body: &str,
 ) -> Result<Flow, SessionError> {
+    let has_own_dates = session.has_old_dates() && expr_ext::reads_own_dates(session, body);
+    if has_own_dates {
+        session.replace_own_dates(true);
+    }
     let result = if session.is_watched() {
         repetitions::watched_command(session, body, |session| {
             run_command(session, ctx, line_number, body)
@@ -1718,6 +1722,9 @@ fn dispatch_command(
     } else {
         run_command(session, ctx, line_number, body)
     };
+    if has_own_dates {
+        session.replace_own_dates(false);
+    }
     failed_command::note(session, body, &result);
     result
 }
@@ -4269,6 +4276,7 @@ fn exec_user_program(
     // returns (callees inherit it; `c(version)` is the caller's again afterwards).
     let caller_version = session.version().to_string();
     let caller_user_version = session.user_version().to_string();
+    let caller_own_dates = session.replace_own_dates(false);
     let trimmed_args = args_text.trim();
     if !trimmed_args.is_empty() {
         session.set_local_macro("0", trimmed_args);
@@ -4283,6 +4291,7 @@ fn exec_user_program(
         execute_lines(session, &program.name, stream, None, depth + 1)
     });
     session.with_unnoted_spine(ado_spine::exit_program);
+    session.replace_own_dates(caller_own_dates);
     session.set_version(caller_version);
     session.set_user_version(caller_user_version);
     if let Some(saved) = sortpreserve {
@@ -4744,7 +4753,9 @@ fn exec_frame_command(
                     end.ok_or_else(|| SessionError::syntax("unterminated '(' in frame post"))?;
                 let inner = s[1..end].trim();
                 let ast = crate::runtime::expr::parse_expr(inner)?;
-                let v = crate::runtime::expr::eval_expr(&ast, session, None)?;
+                let v = session.with_own_dates(|session| {
+                    crate::runtime::expr::eval_expr(&ast, session, None)
+                })?;
                 vals.push(v);
                 s = s[end + 1..].trim();
             }
@@ -4784,8 +4795,9 @@ fn exec_frame_command(
             let (vars_raw, if_expr, in_range) = crate::commands::extract_if_in(main)?;
             let keep_vars =
                 crate::commands::resolve_varlist(session.dataset(), vars_raw.trim(), true)?;
-            let mask =
-                crate::commands::eval_row_mask(session, if_expr.as_deref(), in_range.as_ref())?;
+            let mask = session.with_own_dates(|session| {
+                crate::commands::eval_row_mask(session, if_expr.as_deref(), in_range.as_ref())
+            })?;
             let mut subset = session.dataset().clone();
             subset.retain_rows(&mask)?;
             // A new frame without observations never had one.

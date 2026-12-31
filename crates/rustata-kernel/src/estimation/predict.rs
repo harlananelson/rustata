@@ -565,7 +565,24 @@ fn dfbeta_column(session: &StataSession, name: &str) -> Result<(usize, String), 
 
 /// Execute `predict [type] newvar [if] [in] [, xb stdp residuals score res d xbd eta pr mu]`.
 pub fn exec_predict(session: &mut StataSession, rest: &str) -> Result<(), SessionError> {
+    if session.has_old_dates() && reads_own_dates(session, rest) {
+        return session.with_own_dates(|session| predict_by_model(session, rest, false));
+    }
     predict_by_model(session, rest, false)
+}
+
+/// Whether `predict` reads the dates in its `if` by its own version, not by that of the caller.
+/// Black-box Stata 19.5 under `version 9`, with the options of about 60 estimation commands.
+fn reads_own_dates(session: &StataSession, rest: &str) -> bool {
+    let options = split_option_tokens(split_options(rest).1);
+    let given = |names: &[&str]| options.iter().any(|own| names.contains(&own.name.as_str()));
+    match session.e_returns().get_macro("cmd").unwrap_or_default() {
+        "cox" | "gmm" | "ivregress" | "meglm" | "sem" | "xtmelogit" | "xtologit" => true,
+        "fracreg" => !options.iter().any(|own| abbrev(&own.name, "scores", 2)),
+        "tnbreg" => !given(&["xb", "stdp"]),
+        "xtlogit" | "xtprobit" => given(&["pr"]),
+        _ => false,
+    }
 }
 
 /// [`exec_predict`]. Black-box Stata 19.5: `equation()` predicts `all_rows`, also those that a

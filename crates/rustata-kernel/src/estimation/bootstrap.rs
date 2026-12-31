@@ -2831,6 +2831,18 @@ fn bootstrap_and_post(
         post_first_sample.clone_from(&model_sample);
         // The rows of the first run
         let mut picked = prefix_mask.unwrap_or_else(|| vec![true; n_rows]);
+        // A command behind an old version may read the dates of the condition by its own, new rule.
+        // Black-box Stata 19.5 then draws from its rows, too, but reports none of them in `e(N)`, and
+        // stops with r(2000) if they are all rows of the data.
+        if let Some(sample) = &model_sample
+            && session.has_old_dates()
+        {
+            let holds = |rows: &[bool]| sample.iter().zip(rows).all(|(&used, &row)| row || !used);
+            if !holds(&picked) {
+                let rows = session.with_own_dates(|session| same_draws(session));
+                picked = rows.ok().filter(|rows| holds(rows)).unwrap_or(picked);
+            }
+        }
         let mut used = picked.clone();
         for (used, &sample) in used.iter_mut().zip(model_sample.iter().flatten()) {
             *used &= sample;
