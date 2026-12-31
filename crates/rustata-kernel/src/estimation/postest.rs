@@ -14688,9 +14688,16 @@ pub fn exec_predictnl(session: &mut StataSession, rest: &str) -> Result<(), Sess
 
     if need_delta {
         let v_vals: Vec<f64> = v_mat.values.iter().map(cell_value).collect();
-        let old_df = super::nlcom::old_model_df(session).and_then(super::nlcom::usable_df);
+        // Black-box Stata 19.5: unlike for `nlcom`, only `.` leaves the normal distribution here. With
+        // a negative one or `.a` to `.z` there are no p-values and limits.
+        let old_df = super::nlcom::old_model_df(session)
+            .filter(|df| !matches!(df, StataScalar::Missing(StataMissing::Dot)))
+            .cloned();
+        let old_df_number = old_df
+            .as_ref()
+            .map(|df| super::nlcom::usable_df(df).unwrap_or(0.0));
         let tail = (1.0 - level / 100.0) / 2.0;
-        let z_crit = match old_df {
+        let z_crit = match old_df_number {
             Some(df) => crate::runtime::expr_ext::eval_inv_t_tail_pub(df, tail).unwrap_or(f64::NAN),
             None => invnormal_tail(tail),
         };
@@ -14730,7 +14737,7 @@ pub fn exec_predictnl(session: &mut StataSession, rest: &str) -> Result<(), Sess
             if vr > 0.0 {
                 let w = (yv * yv) / vr;
                 wald_out[idx] = w;
-                p_out[idx] = match old_df {
+                p_out[idx] = match old_df_number {
                     Some(df) if df > 0.0 => super::result::two_sided_tail(w.sqrt(), Some(df)),
                     Some(_) => f64::NAN,
                     None => chi2tail(1.0, w),

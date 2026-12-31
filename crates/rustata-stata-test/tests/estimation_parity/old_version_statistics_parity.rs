@@ -171,6 +171,31 @@ quietly svy: regress y x z
 lines
 quietly logit d x z
 lines
+quietly {
+    program own, eclass
+        args df
+        tempname b V
+        matrix `b' = (1.5, 2.5)
+        matrix `V' = (.4, .1 \ .1, .3)
+        matrix colnames `b' = p q
+        matrix colnames `V' = p q
+        matrix rownames `V' = p q
+        ereturn post `b' `V'
+        ereturn local cmd own
+        ereturn scalar df_r = `df'
+    end
+    program after
+        capture drop q_*
+        `0' double q_a = _b[p] * x + _b[q], p(q_p) ci(q_l q_u)
+        display %9.5f q_a[5] %9.5f q_p[5] %9.5f q_l[5] %9.5f q_u[5]
+    end
+}
+foreach df in 2.5 0 -2 . .a {
+    own `df'
+    display "df `df'"
+    after version 12.1: predictnl
+    after version 13: predictnl
+}
 "#,
     );
 }
@@ -313,6 +338,113 @@ quietly version 9: proportion cat, over(h)
 version 19: line proportion
 "#,
     );
+}
+
+/// Limits with a standard error of zero: the proportion, but missing in surveys and for a group of one
+/// row, whatever its weight. The version next to the command under a prefix decides, and a program there always shows the old limits.
+#[test]
+fn old_version_proportion_under_prefixes() {
+    check(
+        "old_version_proportion_under_prefixes",
+        r#"
+quietly {
+    generate byte sure = cond(h, cat, 1)
+    generate byte never = cond(h, cat, 0)
+    generate byte few = cond(_n == 1, 1, cond(_n <= 3, 2, cond(_n <= 8, 3, 4)))
+    generate byte most = few < 4 | h
+    program limits
+        display `"`0'"'
+        `0'
+        matrix T = r(table)
+        forvalues j = 1/`=colsof(T)' {
+            display "  " %9.5f T[1, `j'] %9.5f T[5, `j'] %9.5f T[6, `j']
+        }
+    end
+    program show
+        version 19: quietly svyset psu [pweight = w], strata(stratum)
+        limits quietly `0'
+        foreach v in 12.1 13 {
+            limits quietly version `v': proportion
+            limits quietly version `v': estimates replay
+        }
+        estimates store kept
+        limits quietly version 12.1: estimates replay kept
+    end
+    program inner
+        version 12.1
+        proportion `0'
+    end
+}
+show version 12.1: proportion sure, over(h)
+show version 12.1: svy: proportion one
+show version 13: svy, subpop(if h == 0): proportion sure
+show version 12.1: bootstrap, reps(5) seed(1): proportion sure, over(h)
+show version 12.1: bootstrap, reps(5) seed(1): proportion never, over(h)
+show version 13: jackknife: proportion sure, over(h)
+show version 12.1: proportion most, over(few)
+show version 13: proportion most [fweight = w], over(few) vce(cluster psu) percent
+show version 12.1: jackknife: proportion most if few < 3, over(few)
+show version 12.1: bootstrap, reps(5) seed(1) strata(few): proportion most if few < 4, over(few)
+show version 12.1: proportion one [fweight = w] in 1
+show version 12.1: proportion one in 1/3, vce(cluster psu)
+foreach v in 12.1 19 {
+    foreach prefix in "jackknife" "bootstrap, reps(5) seed(1)" {
+        limits quietly version `v': `prefix': version 19: proportion cat
+        limits quietly version `v': `prefix': version 12.1: proportion cat
+        limits quietly version `v': `prefix': version 9: version 19: proportion cat
+        limits quietly version `v': `prefix': quietly vers 12.1: proportion sure, over(h)
+        limits quietly version `v': `prefix': version 12.1: proportion cat, citype(logit)
+        limits quietly version `v': `prefix': version 12.1: inner cat
+    }
+    limits quietly version `v': jackknife: version 12.1, user: proportion cat
+    limits quietly version `v': jackknife: version 12.1, user: version 19: proportion cat
+    limits quietly version `v': jackknife: version 12.1: version 19, (user): proportion cat
+    limits quietly version `v': jackknife: capture version 12.1: version 19,user : prop cat
+}
+limits quietly version 12.1: jackknife: inner cat
+limits quietly version 12.1: jackknife: proportion cat, citype(logit) citype()
+generate byte half = mod(_n, 4) < 2
+limits quietly version 12.1: proportion half, vce(cluster psu)
+limits quietly version 12.1: jackknife: version 19: inner cat
+"#,
+    );
+}
+
+/// The kind of limits that Word tables name, as `StataNow/SE` 19.5 writes it for these commands.
+#[test]
+fn old_version_limits_in_word_tables() {
+    let commands = [
+        ("version 12.1: proportion cat", "Normal"),
+        ("version 12.1: proportion cat, citype(logit)", "Logit"),
+        ("version 12.1: estimates replay", "Normal"),
+        ("version 13: estimates replay", "Logit"),
+        ("version 12.1: svy: proportion cat", "Normal"),
+        ("version 13: estimates replay", "Logit"),
+        ("version 13: svy: proportion cat", "Logit"),
+        ("version 12.1: estimates replay", "Normal"),
+        ("estimates store m", "Normal"),
+        ("version 12.1: estimates replay m", "Normal"),
+        ("version 12.1: estimates replay m .", "Normal"),
+        ("version 13: estimates replay m", "Logit"),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let mut script = format!("quietly {{\n{TOOLS}}}\nsvyset psu [pweight = w], strata(stratum)\n");
+    script += "putdocx begin\n";
+    for (n, (command, _)) in commands.iter().enumerate() {
+        script += &format!("{command}\nputdocx table t{n} = etable\n");
+    }
+    script += "putdocx save tables.docx\n";
+    let mut session = rustata_kernel::session::StataSession::new(dir.path());
+    let run = session.run_script(&script).expect("the script runs");
+    assert_eq!(run.rc, 0, "{}", run.output);
+    let document = std::fs::File::open(dir.path().join("tables.docx")).unwrap();
+    let mut document = zip::ZipArchive::new(document).unwrap();
+    let mut document = document.by_name("word/document.xml").unwrap();
+    let document = std::io::read_to_string(&mut document).unwrap();
+    let words = document.split(['<', '>']);
+    let named: Vec<&str> = words.filter(|w| ["Normal", "Logit"].contains(w)).collect();
+    let expected: Vec<&str> = commands.iter().map(|(_, kind)| *kind).collect();
+    assert_eq!(named, expected);
 }
 
 #[test]

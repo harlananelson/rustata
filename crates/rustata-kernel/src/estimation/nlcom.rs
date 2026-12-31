@@ -351,7 +351,7 @@ pub fn exec_nlcom(session: &mut StataSession, rest: &str) -> Result<(), SessionE
             "df" => {
                 let arg = opt.arg.as_deref().map(str::trim);
                 let arg = arg.ok_or_else(|| SessionError::option_not_allowed("df"))?;
-                uses_model_df = arg.is_empty();
+                uses_model_df &= arg.is_empty();
                 if !matches!(arg, "" | ".") {
                     let number = arg.parse::<f64>().ok().filter(|v| v.is_finite());
                     let number =

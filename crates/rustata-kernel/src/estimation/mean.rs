@@ -2174,6 +2174,23 @@ pub(crate) fn publish_proportion_r_table(
             MatrixCell::Missing(crate::session::StataMissing::Dot)
         }
     };
+    // Black-box Stata 19.5: with a standard error of zero, as where every row is the level, the old
+    // limits are the proportion. They are missing for a proportion of zero, for a group of one row, in
+    // surveys and without degrees of freedom.
+    let is_old = session.version_num() < 13.0;
+    let e = session.e_returns();
+    let has_limits = is_old
+        && citype != "logit"
+        && e.get_macro("prefix") != Some("svy")
+        && !matches!(e.get_scalar("df_r"), Some(StataScalar::Float(0.0)));
+    let rows = e.get_matrix("_N").map(|rows| rows.values.as_slice());
+    let has_one_row = |j: usize| match rows.and_then(|rows| rows.get(j)) {
+        Some(MatrixCell::Finite(rows)) => *rows < 2.0,
+        _ => false,
+    };
+    let is_exact =
+        |j: usize| has_limits && table_b[j] > 0.0 && table_v[j * p + j] == 0.0 && !has_one_row(j);
+    let exact: Vec<bool> = (0..p).map(is_exact).collect();
     for j in 0..p {
         let bj = table_b[j];
         let vjj = table_v[j * p + j];
@@ -2182,9 +2199,7 @@ pub(crate) fn publish_proportion_r_table(
         } else {
             f64::NAN
         };
-        // Black-box Stata 19.5: where every row is the level, the old limits are the proportion.
-        let is_certain = bj == 1.0 && df_r > 0.0 && citype != "logit";
-        let (ll, ul) = if is_certain && session.version_num() < 13.0 {
+        let (ll, ul) = if exact[j] {
             (bj, bj)
         } else if sej.is_finite() && sej > 0.0 && crit.is_finite() {
             if citype == "logit" && bj > 0.0 && bj < 1.0 {
@@ -2229,6 +2244,16 @@ pub(crate) fn publish_proportion_r_table(
         StataMatrix::new(9, p, row_stripes, table_stripes.to_vec(), tvals),
     );
     r.set_scalar("level", StataScalar::Float(level));
+    // `putdocx` names the kind of the limits, which an old version decides here.
+    let fit = session
+        .active_estimation()
+        .filter(|est| is_old && est.cmd == "proportion");
+    let replayed_est = fit.cloned().map(|mut est| {
+        est.esample.clear();
+        est.design.alias_snapshot = None;
+        est.macros.insert("citype".to_string(), citype.to_string());
+        Box::new(est)
+    });
     session.set_displayed_etable(Some(crate::session::DisplayedEtable::Estimation {
         cmd: "proportion".to_string(),
         level,
@@ -2237,6 +2262,6 @@ pub(crate) fn publish_proportion_r_table(
         vsquish: false,
         beta: false,
         shown,
-        replayed_est: None,
+        replayed_est,
     }));
 }

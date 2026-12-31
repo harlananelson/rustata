@@ -24,7 +24,8 @@ use crate::estimation::EstimationResult;
 use crate::estimation::result::{FactorNote, NameNotes};
 use crate::runtime::ado_support::{fit_notes, settle_result_notes};
 use crate::session::{
-    MatrixCell, SessionError, StataMissing, StataScalar, StataSession, StoredEstimateSlot,
+    DisplayedEtable, MatrixCell, SessionError, StataMissing, StataScalar, StataSession,
+    StoredEstimateSlot,
 };
 
 const EST_SAMPLE_LABEL: &str = "esample() from estimates store";
@@ -640,6 +641,16 @@ fn exec_estimates_replay(
         session.r_returns_mut().clear();
     }
     run_res?;
+    if let Some(DisplayedEtable::Estimation {
+        replayed_est: Some(shown),
+        ..
+    }) = session.displayed_etable()
+        && let Some(citype) = shown.macros.get("citype")
+    {
+        let (citype, shown) = (citype.clone(), shown.clone());
+        let est = last_replayed_stored_est.get_or_insert(*shown);
+        est.macros.insert("citype".to_string(), citype);
+    }
     session.set_displayed_etable_replayed_est(last_replayed_stored_est);
     Ok(())
 }

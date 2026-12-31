@@ -3529,6 +3529,7 @@ fn bootstrap_and_post(
     count_sorts_of_statistics(session, kinds, &reps, (&jackknife, times));
 
     // 5. Optional replicate dataset.
+    let version = version_of_command(&command);
     let (raw_cmdname, cmd_args) = split_bootstrap_command(&command);
     let cmdname = canonical_bootstrap_cmdname(&raw_cmdname);
     let mut command = match cmd_args {
@@ -3663,6 +3664,7 @@ fn bootstrap_and_post(
         model_est,
         cmdname,
         command,
+        version,
         vcetype: if opts.mse { "Bstrap *" } else { "Bootstrap" },
         title: opts.title,
         default_title: "Bootstrap results",
@@ -3729,6 +3731,8 @@ pub(super) struct Replicated {
     pub(super) model_est: Option<EstimationResult>,
     pub(super) cmdname: String,
     pub(super) command: String,
+    /// The [`version_of_command`].
+    pub(super) version: Option<String>,
     pub(super) vcetype: &'static str,
     /// The title asked for, and the one of a command that has none.
     pub(super) title: Option<String>,
@@ -3947,10 +3951,17 @@ impl Replicated {
             post_streg_r_table(&result, dist, session, self.level, self.display);
         } else if self.default_b && cmd == "proportion" && !self.display.notable {
             // Black-box Stata 19.5: `percent` does not count here.
+            let shown_under = session.version().to_string();
+            if let Some(version) = &self.version {
+                session.set_version(version);
+            }
             let options = command_options(cmd, &self.command);
-            let citype = options.iter().rfind(|o| o.name == "citype");
-            let citype = citype.and_then(|o| o.arg.as_deref()).map(str::trim);
-            let citype = citype.filter(|c| !c.is_empty());
+            let citypes = options.iter().filter(|o| o.name == "citype");
+            let mut citypes = citypes.map(|o| o.arg.as_deref().map_or("", str::trim));
+            // Black-box Stata 19.5: an empty one does not count next to another.
+            let is_old = session.version_num() < 13.0;
+            let citype = citypes.rfind(|citype| !(is_old && citype.is_empty()));
+            let citype = citype.filter(|citype| !citype.is_empty());
             let citype = citype.unwrap_or_else(|| default_citype(session));
             let df = self.df_r.unwrap_or(f64::NAN);
             let (stripes, b, mut v) = (&result.stripes, &result.b, result.v.clone());
@@ -3958,6 +3969,7 @@ impl Replicated {
             let zeros = (0..b.len()).filter(|&j| b[j] == 0.0);
             zeros.for_each(|j| v[j * b.len() + j] = f64::NAN);
             publish_proportion_r_table(session, stripes, b, &v, df, self.level, citype, false);
+            session.set_version(shown_under);
             let r = session.r_returns_mut();
             r.set_scalar("k_eform", StataScalar::from_f64(0.0));
         } else if session.r_returns().get_matrix("table").is_none() {
@@ -4085,6 +4097,35 @@ pub(crate) fn split_bootstrap_command(command: &str) -> (String, Option<&str>) {
             return (word.to_string(), is_command.then_some(after));
         }
     }
+}
+
+/// The version by which a prefix shows the limits of its `command`, a `proportion`, if that is not the
+/// version in force. Black-box Stata 19.5: the last `version #:` in front of `proportion` decides. With
+/// the option `user` there, and for a program, the limits are always the old ones, which is followed
+/// here where an old version is named.
+pub(super) fn version_of_command(command: &str) -> Option<String> {
+    let command = command.trim();
+    let (name, args) = split_bootstrap_command(command);
+    let before = &command[..command.len() - args.map_or(0, str::len)];
+    let versions = before.split(':').filter_map(|part| {
+        let words = part.split(|c: char| c.is_whitespace() || matches!(c, ',' | '(' | ')'));
+        let mut words = words.filter(|word| !word.is_empty()).skip_while(|word| {
+            let word = word.to_ascii_lowercase();
+            word.len() < 3 || !"version".starts_with(&word)
+        });
+        Some((words.nth(1)?, words.any(|word| word == "user")))
+    });
+    let versions: Vec<(&str, bool)> = versions.collect();
+    let is_proportion = name.len() >= 4 && "proportion".starts_with(&name);
+    let version = match versions.last() {
+        Some((version, false)) if is_proportion => Some(*version),
+        _ => {
+            let is_old = |version: &str| version.parse::<f64>().is_ok_and(|v| v < 13.0);
+            let mut versions = versions.iter().map(|(version, _)| *version);
+            versions.find(|version| is_old(version))
+        }
+    };
+    version.map(str::to_string)
 }
 
 /// `e(command)` as Stata posts it: the full command name, the arguments with single blanks, and
