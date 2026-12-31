@@ -539,6 +539,18 @@ impl Body<'_> {
         }
     }
 
+    /// Leave the blocks in which a pass of a loop stopped: the next one starts at the first line.
+    fn go_back(&self) {
+        if let Self::Lines {
+            stream,
+            start: Some(start),
+            ..
+        } = self
+        {
+            stream.open.set(start.open.get());
+        }
+    }
+
     /// Skip the block behind an `else` or a condition that does not apply, whose own header is
     /// `inner`, in `stored` code or not. Black-box Stata 19.5: with text behind its own brace,
     /// `if 0 if 1 { text` is a line and opens nothing.
@@ -2403,18 +2415,52 @@ pub(crate) fn exec_continue(ctx: ExecCtx<'_>, rest: &str) -> Result<Flow, Sessio
     }
 }
 
-/// Run one loop iteration's body: `Some(flow)` when the loop must stop and return `flow`.
-fn run_iteration(
-    session: &mut StataSession,
-    ctx: ExecCtx<'_>,
-    body: &Body<'_>,
-) -> Option<Result<Flow, SessionError>> {
-    // Cancellation is honoured on every loop iteration, even of an empty body.
-    let flow = session.check_cancelled();
-    match flow.and_then(|()| keep_else_state(session, |session| body.run(session, ctx))) {
-        Ok(Flow::Normal | Flow::LoopContinue) => None,
-        Ok(Flow::LoopBreak) => Some(Ok(Flow::Normal)),
-        end => Some(end),
+/// The passes of a `foreach` or `forvalues`. Black-box Stata 19.5: if the loop starts below version
+/// 17, a clean `exit` goes on with the next pass like `continue`, and leaves only from the last one.
+struct Passes {
+    exit_goes_on: bool,
+    /// The last pass ended with such an `exit`.
+    exited: bool,
+}
+
+impl Passes {
+    fn new(session: &StataSession) -> Self {
+        Self {
+            exit_goes_on: session.version_num() < 17.0,
+            exited: false,
+        }
+    }
+
+    /// Run one pass of `body`: `Some(flow)` when the loop must stop and return `flow`.
+    fn run(
+        &mut self,
+        session: &mut StataSession,
+        ctx: ExecCtx<'_>,
+        body: &Body<'_>,
+    ) -> Option<Result<Flow, SessionError>> {
+        // Cancellation is honoured on every loop iteration, even of an empty body.
+        let flow = session.check_cancelled();
+        if std::mem::take(&mut self.exited) {
+            body.go_back();
+        }
+        match flow.and_then(|()| keep_else_state(session, |session| body.run(session, ctx))) {
+            Ok(Flow::Normal | Flow::LoopContinue) => None,
+            Ok(Flow::LoopBreak) => Some(Ok(Flow::Normal)),
+            Ok(Flow::Exit(0)) if self.exit_goes_on => {
+                self.exited = true;
+                None
+            }
+            end => Some(end),
+        }
+    }
+
+    /// What the loop returns when no pass is left.
+    fn end(&self) -> Flow {
+        if self.exited {
+            Flow::Exit(0)
+        } else {
+            Flow::Normal
+        }
     }
 }
 
@@ -2589,20 +2635,21 @@ fn exec_foreach(
     body.skip("foreach", true)?;
     let inner = loop_ctx(ctx);
     let mut index = 0usize;
-    let mut result = Ok(Flow::Normal);
-    loop {
+    let mut passes = Passes::new(session);
+    let result = loop {
         let element = match &mut list {
             ForeachList::Fixed(items) => items.get(index).cloned(),
             ForeachList::Macro(list) => list.element(session, index)?,
         };
-        let Some(element) = element else { break };
+        let Some(element) = element else {
+            break Ok(passes.end());
+        };
         index += 1;
         session.set_local_macro(lname.clone(), element);
-        if let Some(end) = run_iteration(session, inner, body) {
-            result = end;
-            break;
+        if let Some(end) = passes.run(session, inner, body) {
+            break end;
         }
-    }
+    };
     session.remove_local_macro(&lname);
     result
 }
@@ -3457,21 +3504,20 @@ fn exec_forvalues(
     body.skip("forvalues", true)?;
     let lname = lname.to_string();
     let inner = loop_ctx(ctx);
-    let mut result = Ok(Flow::Normal);
+    let mut passes = Passes::new(session);
     // Stata accumulates the loop value in binary floating point (`v += step`) and compares it
     // with `end` exactly: `1(0.1)1.3` stops at 1.2 because 1.1 + 0.1 + 0.1 > 1.3.
     let mut value = start;
-    loop {
+    let result = loop {
         if (step > 0.0 && value > end) || (step < 0.0 && value < end) {
-            break;
+            break Ok(passes.end());
         }
         session.set_local_macro(lname.clone(), format_macro_number(value));
-        if let Some(end) = run_iteration(session, inner, body) {
-            result = end;
-            break;
+        if let Some(end) = passes.run(session, inner, body) {
+            break end;
         }
         value += step;
-    }
+    };
     session.remove_local_macro(&lname);
     result
 }

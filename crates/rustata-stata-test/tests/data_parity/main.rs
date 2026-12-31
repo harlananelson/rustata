@@ -19,6 +19,7 @@ mod data_glue_fn_parity;
 mod dataset_dta;
 mod egen_cut;
 mod excel_and_expr;
+mod exit_in_loops;
 mod few_rows_and_moved_variables;
 mod functions_by_row;
 mod fuzz_s4_data_wrangle_parity;
