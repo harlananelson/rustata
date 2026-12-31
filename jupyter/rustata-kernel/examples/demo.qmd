@@ -1,0 +1,68 @@
+---
+title: "Rustata in Quarto: Synthetic Data Demo"
+subtitle: "Running Stata-syntax chunks via the Rustata Jupyter kernel (no Stata license required)"
+format:
+  html:
+    theme: cosmo
+    toc: true
+    embed-resources: true
+jupyter: rustata
+---
+
+## Overview
+
+This document runs Stata-syntax chunks through **Rustata** (`rustata-cli serve`) via the `rustata` Jupyter kernel. All data below are **100% synthetic** and generated in memory.
+
+## 1. Generate Synthetic Data
+
+We simulate 250 synthetic observations with a continuous predictor (`x`), a binary group indicator (`treated`), and an outcome variable (`y`).
+
+```{stata}
+clear
+set seed 20261231
+set obs 250
+
+gen x = rnormal(50, 10)
+gen treated = runiform() < 0.5
+gen y = 2.0 + 0.08 * x - 1.15 * treated + rnormal(0, 1.2)
+
+label variable x "Predictor X"
+label variable treated "Treatment group"
+label variable y "Outcome Y"
+
+summarize y x treated
+```
+
+## 2. Linear Regression & Model Comparison
+
+Because the Rustata kernel keeps a single `rustata-cli serve` session alive across chunks, the dataset generated above stays in memory for modeling.
+
+```{stata}
+regress y x treated
+estimates store m_full
+```
+
+Compare a baseline model against the full model side by side:
+
+```{stata}
+quietly regress y x
+estimates store m_base
+estimates table m_base m_full, b(%9.3f) se(%9.3f) stats(N r2)
+```
+
+## 3. Visualization (SVG)
+
+Rustata produces standalone SVG graphs that the kernel emits as `image/svg+xml` display outputs.
+
+```{stata}
+twoway ///
+    (scatter y x if treated == 0, mcolor(navy%60)) ///
+    (scatter y x if treated == 1, mcolor(cranberry%60)) ///
+    (lfit y x if treated == 0, lcolor(navy) lwidth(medthick)) ///
+    (lfit y x if treated == 1, lcolor(cranberry) lwidth(medthick)), ///
+    title("Synthetic Outcome Y vs. Predictor X") ///
+    subtitle("250 simulated observations by treatment group") ///
+    xtitle("Predictor X") ///
+    ytitle("Outcome Y") ///
+    legend(order(1 "Control" 2 "Treated" 3 "Control fit" 4 "Treated fit") rows(2))
+```
